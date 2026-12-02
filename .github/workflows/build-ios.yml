@@ -1,0 +1,30 @@
+name: build-ios
+on:
+  push:
+    paths: ["ios/**", ".github/workflows/build-ios.yml"]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate Xcode project
+        run: brew install xcodegen && cd ios && xcodegen generate
+      - name: Build (unsigned, arm64)
+        run: |
+          cd ios
+          xcodebuild -project USBDisplaySpike.xcodeproj -scheme USBDisplaySpike -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+      - name: Package IPA
+        run: |
+          cd ios
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/USBDisplaySpike.app Payload/
+          zip -qr USBDisplaySpike.ipa Payload
+          ls -l USBDisplaySpike.ipa
+          plutil -p Payload/USBDisplaySpike.app/Info.plist | grep -E 'MinimumOSVersion|CFBundleIdentifier'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: USBDisplaySpike-ipa
+          path: ios/USBDisplaySpike.ipa
