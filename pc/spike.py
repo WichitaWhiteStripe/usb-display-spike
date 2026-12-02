@@ -233,6 +233,13 @@ def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     mode = sys.argv[1]
+    if mode == "devices":
+        s = socket.create_connection(("127.0.0.1", 27015))
+        r = _mux_request(s, {"MessageType": "ListDevices", "ClientVersionString": "x", "ProgName": "x"}, 1)
+        for d in r.get("DeviceList", []):
+            p = d["Properties"]
+            print(d["DeviceID"], p.get("ConnectionType"), p.get("SerialNumber"))
+        return
     if "--wifi" in sys.argv:
         k = sys.argv.index("--wifi")
         ip = sys.argv[k + 1]
