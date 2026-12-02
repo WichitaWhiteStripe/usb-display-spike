@@ -1,0 +1,35 @@
+name: build-plumesign
+# 从开源源码自己编译 Impactor 的命令行签名工具 plumesign（Windows x64），
+# 固定到 v2.7.3 对应的提交，构建步骤照搬上游 release.yml 的 Linux 交叉编译做法。
+on:
+  push:
+    paths: [".github/workflows/build-plumesign.yml"]
+  workflow_dispatch:
+env:
+  IMPACTOR_REF: 2ba32ea43246bd4db0265eb3120d3c72e39f5b22  # claration/impactor tag v2.7.3
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: claration/impactor
+          ref: ${{ env.IMPACTOR_REF }}
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - name: Install mingw-w64
+        run: sudo apt-get update && sudo apt-get install -y mingw-w64 nasm
+      - name: Build plumesign
+        run: cargo build --release --locked --target x86_64-pc-windows-gnu --bin plumesign
+      - name: Checksum
+        run: |
+          mkdir dist
+          cp target/x86_64-pc-windows-gnu/release/plumesign.exe dist/plumesign.exe
+          cd dist && sha256sum plumesign.exe | tee plumesign.exe.sha256
+          echo "source: https://github.com/claration/impactor/tree/${IMPACTOR_REF}" > SOURCE.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plumesign-windows-x86_64
+          path: dist/
