@@ -20,8 +20,13 @@ final class ViewController: UIViewController, ServerDelegate {
     private let dot = CALayer()
     private let hud = UILabel()
     private let lock = NSLock()
-    private var cursor = (x: Float(0.5), y: Float(0.5), visible: false)
+    private var cursor = (x: Float(0.5), y: Float(0.5), vx: Float(0), vy: Float(0), visible: false, at: CACurrentMediaTime())
     private var state = "启动中"
+    /// 点屏幕切换：0 原始（等刷新再画） 1 收到就画 2 收到就画+预测16ms 3 收到就画+预测33ms
+    private var mode = 0
+    private let modeNames = ["模式 0：原始（等刷新再画）", "模式 1：收到就画", "模式 2：收到就画 + 预测 16ms", "模式 3：收到就画 + 预测 33ms"]
+    private let modeLeads = [0.0, 0.0, 0.016, 0.033]
+    private let modeLabel = UILabel()
     private var cursorMsgs = 0, bulkBytes = 0, ticks = 0
     private var lastStats = CACurrentMediaTime()
 
@@ -43,6 +48,13 @@ final class ViewController: UIViewController, ServerDelegate {
         hud.textColor = .white
         hud.backgroundColor = UIColor(white: 0, alpha: 0.55)
         view.addSubview(hud)
+        modeLabel.font = UIFont.boldSystemFont(ofSize: 30)
+        modeLabel.textColor = .yellow
+        modeLabel.textAlignment = .center
+        modeLabel.backgroundColor = UIColor(white: 0, alpha: 0.55)
+        modeLabel.text = modeNames[mode] + "（点屏幕切换）"
+        view.addSubview(modeLabel)
+        view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(nextMode)))
 
         decoder.onFrame = { [weak self] image in self?.enqueue(image) }
         server.delegate = self
@@ -55,16 +67,39 @@ final class ViewController: UIViewController, ServerDelegate {
         super.viewDidLayoutSubviews()
         videoLayer.frame = view.bounds
         hud.frame = CGRect(x: 12, y: 12, width: 460, height: 190)
+        modeLabel.frame = CGRect(x: 0, y: view.bounds.height - 70, width: view.bounds.width, height: 56)
     }
 
-    /// 每次屏幕刷新都把圆点放到最新坐标：坐标来多快，圆点就跟多快，不等视频帧
-    @objc private func tick() {
-        ticks += 1
-        lock.lock(); let c = cursor; let s = state; lock.unlock()
+    @objc private func nextMode() {
+        mode = (mode + 1) % modeNames.count
+        modeLabel.text = modeNames[mode] + "（点屏幕切换）"
+    }
+
+    /// 算红点该画在哪：带预测的模式按速度往前推（收到坐标后过去的时间 + 预测量）；
+    /// 坐标 40ms 没更新就当鼠标停了，不再外推，免得冲过头。
+    private func placeDot() {
+        lock.lock(); let c = cursor; lock.unlock()
+        var x = c.x, y = c.y
+        let lead = modeLeads[mode]
+        if lead > 0 {
+            let age = CACurrentMediaTime() - c.at
+            if age < 0.04 {
+                let ahead = Float(age + lead)
+                x = min(max(x + c.vx * ahead, 0), 1)
+                y = min(max(y + c.vy * ahead, 0), 1)
+            }
+        }
         CATransaction.begin(); CATransaction.setDisableActions(true)
         dot.isHidden = !c.visible
-        dot.position = CGPoint(x: CGFloat(c.x) * view.bounds.width, y: CGFloat(c.y) * view.bounds.height)
+        dot.position = CGPoint(x: CGFloat(x) * view.bounds.width, y: CGFloat(y) * view.bounds.height)
         CATransaction.commit()
+    }
+
+    /// 每次屏幕刷新都重新放一次红点（模式 0 只靠这里；带预测的模式靠这里持续外推）
+    @objc private func tick() {
+        ticks += 1
+        lock.lock(); let s = state; lock.unlock()
+        placeDot()
 
         let now = CACurrentMediaTime()
         guard now - lastStats >= 1 else { return }
@@ -107,8 +142,10 @@ final class ViewController: UIViewController, ServerDelegate {
 
     // MARK: ServerDelegate（在网络线程上被调用）
     func serverStateChanged(_ text: String) { lock.lock(); state = text; lock.unlock() }
-    func serverCursor(x: Float, y: Float, visible: Bool) {
-        lock.lock(); cursor = (x, y, visible); cursorMsgs += 1; lock.unlock()
+    func serverCursor(x: Float, y: Float, vx: Float, vy: Float, visible: Bool) {
+        lock.lock(); cursor = (x, y, vx, vy, visible, CACurrentMediaTime()); cursorMsgs += 1; lock.unlock()
+        // 模式 1~3：收到就立刻更新，不等下一次刷新
+        DispatchQueue.main.async { if self.mode > 0 { self.placeDot() } }
     }
     func serverBulk(bytes: Int) { lock.lock(); bulkBytes += bytes; lock.unlock() }
     func serverVideo(_ data: Data) { decoder.decode(accessUnit: data) }

@@ -1,7 +1,7 @@
 import Foundation
 
 /// 线协议：每条消息 = 1 字节类型 + 4 字节大端长度 + 负载。
-/// 1 光标  负载：Float32 BE x、y（0~1 归一化）+ UInt8 是否可见
+/// 1 光标  负载：Float32 BE x、y（0~1 归一化）[+ vx、vy 速度] + UInt8 是否可见
 /// 2 PING  负载原样回传（同类型），电脑端算往返延迟
 /// 3 测速  负载丢弃，只计字节数
 /// 4 视频  负载：一帧 H.264 Annex-B 数据
@@ -10,7 +10,7 @@ enum MsgType: UInt8 { case cursor = 1, ping = 2, bulk = 3, video = 4, stats = 5 
 
 protocol ServerDelegate: AnyObject {
     func serverStateChanged(_ text: String)
-    func serverCursor(x: Float, y: Float, visible: Bool)
+    func serverCursor(x: Float, y: Float, vx: Float, vy: Float, visible: Bool)
     func serverBulk(bytes: Int)
     func serverVideo(_ data: Data)
 }
@@ -95,9 +95,11 @@ final class Server {
             guard len <= 16 * 1024 * 1024, let payload = len > 0 ? readExactly(fd, len) : Data() else { return }
             switch MsgType(rawValue: type) {
             case .cursor? where payload.count >= 9:
-                let x = Float(bitPattern: payload.prefix(4).reduce(0) { $0 << 8 | UInt32($1) })
-                let y = Float(bitPattern: payload.dropFirst(4).prefix(4).reduce(0) { $0 << 8 | UInt32($1) })
-                delegate?.serverCursor(x: x, y: y, visible: payload[payload.startIndex + 8] != 0)
+                // 负载：x y [vx vy]（Float32 大端，vx vy 单位是「屏宽/秒」，旧格式没有）+ 是否可见
+                func f(_ i: Int) -> Float { Float(bitPattern: payload.dropFirst(i).prefix(4).reduce(0) { $0 << 8 | UInt32($1) }) }
+                let hasVel = payload.count >= 17
+                delegate?.serverCursor(x: f(0), y: f(4), vx: hasVel ? f(8) : 0, vy: hasVel ? f(12) : 0,
+                                       visible: payload[payload.startIndex + (hasVel ? 16 : 8)] != 0)
             case .ping?:
                 send(type: .ping, payload: payload)
             case .bulk?:

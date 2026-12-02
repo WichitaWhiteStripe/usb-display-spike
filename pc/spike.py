@@ -3,7 +3,8 @@
 用法（Windows 上的 Python）：
   python spike.py ping            往返延迟
   python spike.py bulk            USB 带宽
-  python spike.py cursor [秒数]   把副屏上的鼠标坐标实时发给 iPad
+  python spike.py cursor [秒数]   把副屏上的鼠标坐标实时发给 iPad（定时查询）
+  python spike.py cursor2 [秒数]  同上，改用鼠标钩子：一动就发，带速度，供 iPad 预测
   python spike.py video 文件.h264 [帧率] [--cursor]   播放测试视频（可同时发鼠标）
 任何模式后面加 --wifi <iPad的IP>：不走 USB，直接经 Wi-Fi 连 iPad
 """
@@ -150,6 +151,67 @@ def cursor_loop(link, seconds, stop_event=None, hz=250):
     print(f"光标：{seconds} 秒内发出 {sent} 条")
 
 
+class MSLLHOOKSTRUCT(ctypes.Structure):
+    _fields_ = [("pt", ctypes.wintypes.POINT), ("mouseData", ctypes.c_ulong), ("flags", ctypes.c_ulong),
+                ("time", ctypes.c_ulong), ("dwExtraInfo", ctypes.c_size_t)]
+
+
+def cursor_hook_loop(link, seconds):
+    """鼠标钩子：鼠标一动就发坐标+速度（屏宽/秒，指数平滑）；停下 20ms 补发一条速度 0。"""
+    left, top, right, bottom = secondary_monitor_rect()
+    w, h = right - left, bottom - top
+    user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+    LRESULT = ctypes.c_ssize_t
+    HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, ctypes.wintypes.WPARAM, ctypes.wintypes.LPARAM)
+    user32.SetWindowsHookExW.restype = ctypes.c_void_p
+    user32.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, ctypes.c_void_p, ctypes.c_ulong]
+    user32.CallNextHookEx.restype = LRESULT
+    user32.CallNextHookEx.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.wintypes.WPARAM, ctypes.wintypes.LPARAM]
+    kernel32.GetModuleHandleW.restype = ctypes.c_void_p
+    st = {"x": 0.5, "y": 0.5, "vx": 0.0, "vy": 0.0, "t": time.perf_counter(), "inside": False, "moving": False, "sent": 0}
+    lk = threading.Lock()
+
+    def send_state():
+        link.send(T_CURSOR, struct.pack(">ffffB", st["x"], st["y"], st["vx"], st["vy"], 1 if st["inside"] else 0))
+        st["sent"] += 1
+
+    @HOOKPROC
+    def proc(code, wparam, lparam):
+        if code == 0 and wparam == 0x0200:  # WM_MOUSEMOVE
+            m = ctypes.cast(lparam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
+            now = time.perf_counter()
+            with lk:
+                x, y = (m.pt.x - left) / w, (m.pt.y - top) / h
+                dt = max(now - st["t"], 0.001)
+                a = 0.5  # 平滑系数：越大越跟新值
+                st["vx"] = a * (x - st["x"]) / dt + (1 - a) * st["vx"]
+                st["vy"] = a * (y - st["y"]) / dt + (1 - a) * st["vy"]
+                st.update(x=x, y=y, t=now, inside=left <= m.pt.x < right and top <= m.pt.y < bottom, moving=True)
+                send_state()
+        return user32.CallNextHookEx(None, code, wparam, lparam)
+
+    def idle_watch():
+        end = time.perf_counter() + seconds
+        while time.perf_counter() < end:
+            time.sleep(0.005)
+            with lk:
+                if st["moving"] and time.perf_counter() - st["t"] > 0.02:
+                    st.update(vx=0.0, vy=0.0, moving=False)
+                    send_state()
+        user32.PostThreadMessageW(main_tid, 0x0012, 0, 0)  # WM_QUIT
+
+    main_tid = kernel32.GetCurrentThreadId()
+    hook = user32.SetWindowsHookExW(14, proc, kernel32.GetModuleHandleW(None), 0)  # WH_MOUSE_LL
+    if not hook:
+        sys.exit("装鼠标钩子失败")
+    threading.Thread(target=idle_watch, daemon=True).start()
+    msg = ctypes.wintypes.MSG()
+    while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+        pass
+    user32.UnhookWindowsHookEx(ctypes.c_void_p(hook))
+    print(f"鼠标钩子：{seconds} 秒内发出 {st['sent']} 条")
+
+
 # ---------- 测试项 ----------
 def test_ping(link, count=300):
     rtts = []
@@ -254,6 +316,8 @@ def main():
         test_bulk(link)
     elif mode == "cursor":
         cursor_loop(link, float(sys.argv[2]) if len(sys.argv) > 2 else 30)
+    elif mode == "cursor2":
+        cursor_hook_loop(link, float(sys.argv[2]) if len(sys.argv) > 2 else 60)
     elif mode == "video":
         fps = float(sys.argv[3]) if len(sys.argv) > 3 and not sys.argv[3].startswith("--") else 60
         test_video(link, sys.argv[2], fps, "--cursor" in sys.argv)
