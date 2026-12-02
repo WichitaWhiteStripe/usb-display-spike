@@ -1,6 +1,7 @@
 import Foundation
 import VideoToolbox
 import CoreMedia
+import QuartzCore
 
 /// 把 Annex-B 帧交给硬件解码器，解出的画面通过回调交出去。
 final class VideoDecoder {
